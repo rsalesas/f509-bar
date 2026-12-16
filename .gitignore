@@ -1,0 +1,9 @@
+.build/
+build/
+samples/
+.DS_Store
+__pycache__/
+dist/
+.release.env
+.env*
+.claude/

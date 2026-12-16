@@ -1,0 +1,15 @@
+{
+  "originHash" : "c8dadaa11163ed0d0639e787a9f06f23456794d21f562c6981d136a665c195b0",
+  "pins" : [
+    {
+      "identity" : "updatekit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/rsalesas/UpdateKit.git",
+      "state" : {
+        "revision" : "0677d9b59d16404bd67ff3b0d75af55e2a6bcd71",
+        "version" : "0.7.0"
+      }
+    }
+  ],
+  "version" : 3
+}
