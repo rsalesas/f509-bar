@@ -206,7 +206,7 @@ struct Footer: View {
                 Button("Check for Updates…") { Updates.shared.checkNow() }
                 Toggle("Check for Updates Daily", isOn: Binding(
                     get: { checker.automaticallyChecks }, set: { checker.automaticallyChecks = $0 }))
-                Button("About and Source Code") { NSWorkspace.shared.open(URL(string: "https://github.com/rsalesas/f509-bar")!) }
+                Button("About F509 Bar") { About.show() }
                 Divider()
                 Button("Quit F509 Bar") { NSApp.terminate(nil) }
             } label: { Image(systemName: "gearshape") }

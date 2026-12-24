@@ -1,1 +1,1 @@
-Keeps your saved password, and signs back in by itself, when the router restarts or refuses a sign-in while starting up.
+Adds a standard About box with the version number and a link to the source code.

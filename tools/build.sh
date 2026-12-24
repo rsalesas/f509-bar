@@ -32,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<P
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Robert Salesas</string>
 <key>NSLocalNetworkUsageDescription</key><string>F509 Bar reads signal, battery and data usage from your router.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
