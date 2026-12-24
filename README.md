@@ -34,7 +34,7 @@ F509 Bar only reads. It can't change router settings, switch eSIMs or send messa
 
 - **Your password** is kept in your Mac's Keychain. It is sent only to your router, over HTTPS.
 - **The right router.** The F509 makes its own certificate, so F509 Bar remembers the one it saw when you first signed in. If a device with a different certificate answers later, for example on a hotel network that uses the same address, the password isn't sent.
-- **Wrong passwords** are never retried, because the router locks sign-in after several.
+- **Wrong passwords** you type are never retried, because the router locks sign-in after several. A saved password that worked before gets a second try if the router refuses it, since a router that is starting up can do that. It stays in your Keychain until you choose **Forget Password**.
 - **What you see stays on your Mac.** Nothing read from the router is sent anywhere.
 - **Update checks.** Once a day, F509 Bar asks `dl.salesas.com` for the latest version. The request says which version of F509 Bar and macOS is asking, and whether it is this copy's first check of the day, week or month, so that copies in use can be counted. It carries no identifier and nothing about you or your router. As with any web request from a Mac, the server also sees your IP address and preferred language. Turn it off with **Check for Updates Daily** in the gear menu.
 - **Updates** install only when you choose to, and only if they are signed by the same developer. See [UpdateKit](https://github.com/rsalesas/UpdateKit).

@@ -12,6 +12,8 @@ public final class Monitor {
         case unreachable
         case sessionTaken(retry: Date)
         case locked(until: Date)
+        /// The saved password couldn't be used just now, as when the router is still starting up.
+        case signInDelayed(retry: Date)
         case identityChanged
     }
 
@@ -30,6 +32,8 @@ public final class Monitor {
     private let defaults: UserDefaults
     private let candidates: @Sendable () -> [String]
     private let sessionPause: TimeInterval
+    private let retryDelay: TimeInterval
+    private var refusals = 0
     private var client: RouterClient?
     private var loop: Task<Void, Never>?
     private var sleeper: Task<Void, Never>?
@@ -45,11 +49,13 @@ public final class Monitor {
     }
 
     public init(credentials: CredentialStore = KeychainStore(), defaults: UserDefaults = .standard,
-                candidates: @escaping @Sendable () -> [String] = Discovery.candidates, sessionPause: TimeInterval = 300) {
+                candidates: @escaping @Sendable () -> [String] = Discovery.candidates, sessionPause: TimeInterval = 300,
+                retryDelay: TimeInterval = 60) {
         self.credentials = credentials
         self.defaults = defaults
         self.candidates = candidates
         self.sessionPause = sessionPause
+        self.retryDelay = retryDelay
     }
 
     public func start() {
@@ -98,9 +104,15 @@ public final class Monitor {
     }
 
     public func reconnect() {
-        if case .sessionTaken = phase { phase = .searching }
+        switch phase {
+        case .sessionTaken, .signInDelayed: phase = .searching
+        default: break
+        }
         wake()
     }
+    /// Whether the sign-in form can offer the password that worked before.
+    public var hasSavedPassword: Bool { fingerprint != nil && (try? credentials.password()) != nil }
+    public func useSavedPassword() { refusals = 0; phase = .searching; wake() }
     public func forget() async {
         await client?.signOut()
         credentials.clear()
@@ -117,13 +129,18 @@ public final class Monitor {
         switch phase {
         case .sessionTaken(let t) where t > .now: return
         case .locked(let t) where t > .now: return
-        case .identityChanged, .needsPassword: return
+        case .signInDelayed(let t) where t > .now: return
+        case .needsPassword: return
+        // .identityChanged is looked at again: identifying sends no password, and the right router may be back.
         default: break
         }
         do {
             let c = try await connect()
             if await !c.isSignedIn {
-                guard let pw = credentials.password(), fingerprint != nil else {
+                let saved: String?
+                do { saved = try credentials.password() }
+                catch { phase = .signInDelayed(retry: .now + retryDelay); return }
+                guard let pw = saved, fingerprint != nil else {
                     phase = .needsPassword(nil); return
                 }
                 try await c.signIn(password: pw)
@@ -159,7 +176,7 @@ public final class Monitor {
         if Date.now.timeIntervalSince(lastKeepAlive) > 25 { try await c.keepAlive(); lastKeepAlive = .now }
         let s = try await c.snapshot()
         let changed = s.operatorName != snapshot?.operatorName || s.simSlot != snapshot?.simSlot || s.link != snapshot?.link
-        snapshot = s; updated = .now; lastSuccess = .now; failures = 0; phase = .online
+        snapshot = s; updated = .now; lastSuccess = .now; failures = 0; refusals = 0; phase = .online
         let age = Date.now.timeIntervalSince(lastESIM)
         if changed || age > (isPanelOpen ? 60 : 600) {
             lastESIM = .now
@@ -181,10 +198,17 @@ public final class Monitor {
             if expired { wake() }
         case .loginRefused(let left, let locked):
             if let locked { phase = .locked(until: .now + Double(locked)); client = nil; return }
-            // Never retry a refused password by itself: that would lock the router.
-            if left != nil { credentials.clear() }
-            let tries = left.map { " \($0) attempt\($0 == 1 ? "" : "s") left." } ?? ""
-            phase = .needsPassword("The router refused the password.\(tries)")
+            // A real "wrong password" counts down the attempts left. A router that is starting up can
+            // refuse a good password too, so never delete the saved one: only the person can do that.
+            let counted = (left ?? 0) > 0
+            refusals += 1
+            if !isSigningIn, refusals <= (counted ? 1 : 5), !counted || left! >= 3 {
+                phase = .signInDelayed(retry: .now + retryDelay)
+                return
+            }
+            phase = .needsPassword(counted
+                ? "The router refused the password. \(left!) attempt\(left == 1 ? "" : "s") left."
+                : "The router didn't accept the sign-in. If it has just started, wait a minute and try again.")
         case .identityChanged: client = nil; phase = .identityChanged
         case .notAnF509: client = nil; phase = .notFound
         case .unreachable, .badResponse:

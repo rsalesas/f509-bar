@@ -3,7 +3,8 @@ import XCTest
 
 final class MemoryStore: CredentialStore, @unchecked Sendable {
     var value: String?
-    func password() -> String? { value }
+    var unreadable = false
+    func password() throws -> String? { if unreadable { throw CocoaError(.fileReadUnknown) }; return value }
     func save(_ p: String) throws { value = p }
     func clear() { value = nil }
 }
@@ -12,10 +13,10 @@ final class MemoryStore: CredentialStore, @unchecked Sendable {
 @MainActor final class MonitorTests: XCTestCase {
     static let a = "127.0.0.1:18443", b = "127.0.0.1:18444"
 
-    func make(_ hosts: [String], store: MemoryStore = MemoryStore(), suite: String = UUID().uuidString) -> Monitor {
+    func make(_ hosts: [String], store: MemoryStore = MemoryStore(), suite: String = UUID().uuidString, retryDelay: TimeInterval = 0) -> Monitor {
         let name = "F509Test-\(suite)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
-        return Monitor(credentials: store, defaults: UserDefaults(suiteName: name)!, candidates: { hosts })
+        return Monitor(credentials: store, defaults: UserDefaults(suiteName: name)!, candidates: { hosts }, retryDelay: retryDelay)
     }
     override func setUp() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["F509_MOCK"] == nil, "run tools/test.sh")
@@ -53,6 +54,40 @@ final class MemoryStore: CredentialStore, @unchecked Sendable {
         m.reconnect(); await m.tick()
         XCTAssertEqual(m.phase, .online)
     }
+    func testRouterRestartKeepsThePassword() async throws {
+        for attemptsLeft in ["", "4"] {
+            let store = MemoryStore(), m = make([Self.a], store: store)
+            await m.signIn("test-password"); XCTAssertEqual(m.phase, .online)
+            try await RouterClientKick.kick(Self.a, "boot" + attemptsLeft)
+            await m.tick(); m.reconnect(); await m.tick()
+            guard case .signInDelayed = m.phase else { XCTFail("\(m.phase)"); continue }
+            XCTAssertEqual(store.value, "test-password")
+            try await RouterClientKick.kick(Self.a, "ready")
+            await m.tick()
+            XCTAssertEqual(m.phase, .online)
+        }
+    }
+    func testRefusedSavedPasswordStopsBeforeLockingButIsKept() async throws {
+        let store = MemoryStore(), m = make([Self.a], store: store)
+        await m.signIn("test-password")
+        try await RouterClientKick.kick(Self.a, "boot2")
+        await m.tick(); m.reconnect(); await m.tick()
+        guard case .needsPassword = m.phase else { return XCTFail("\(m.phase)") }
+        XCTAssertTrue(m.hasSavedPassword)
+        try await RouterClientKick.kick(Self.a, "ready")
+        m.useSavedPassword(); await m.tick()
+        XCTAssertEqual(m.phase, .online)
+    }
+    func testUnreadableKeychainIsNotAMissingPassword() async throws {
+        let store = MemoryStore(), m = make([Self.a], store: store)
+        await m.signIn("test-password")
+        store.unreadable = true
+        _ = try? await RouterClientKick.kick(Self.a)
+        await m.tick(); m.reconnect(); await m.tick()
+        guard case .signInDelayed = m.phase else { return XCTFail("\(m.phase)") }
+        store.unreadable = false; await m.tick()
+        XCTAssertEqual(m.phase, .online)
+    }
     func testPasswordIsNotSentToADifferentRouter() async {
         let store = MemoryStore(), suite = UUID().uuidString
         let m = make([Self.a], store: store, suite: suite); await m.signIn("test-password"); XCTAssertEqual(m.phase, .online)
@@ -67,8 +102,8 @@ enum RouterClientKick {
             (.useCredential, c.protectionSpace.serverTrust.map(URLCredential.init(trust:)))
         }
     }
-    static func kick(_ host: String) async throws {
-        var r = URLRequest(url: URL(string: "https://\(host)/mock/kick")!); r.httpMethod = "POST"
+    static func kick(_ host: String, _ action: String = "kick") async throws {
+        var r = URLRequest(url: URL(string: "https://\(host)/mock/\(action)")!); r.httpMethod = "POST"
         _ = try await URLSession(configuration: .ephemeral, delegate: Trust(), delegateQueue: nil).data(for: r)
     }
 }

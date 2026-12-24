@@ -4,7 +4,7 @@ import json, random, ssl, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PW = "".join(f"{ord(c):04X}" for c in "test-password")
-S = {"token": None, "fails": 0, "t0": time.time()}
+S = {"token": None, "booting": None, "fails": 0, "t0": time.time()}
 
 
 def data(path):
@@ -69,6 +69,14 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/mock/kick":  # simulate another browser signing in
             S["token"] = "someone-else"
             return self.send(200, 0)
+        if self.path.startswith("/mock/boot"):  # restart: session gone, sign-in refused; "/mock/bootN" says N attempts left
+            S["token"], S["booting"] = None, int(self.path[len("/mock/boot"):] or 0)
+            return self.send(200, 0)
+        if self.path == "/mock/ready":
+            S["booting"] = None
+            return self.send(200, 0)
+        if self.path == "/api/auth/login" and S["booting"] is not None:
+            return self.send(400, 400, {"remainTimes": S["booting"], "timeLeft": 0}, "error")
         if self.path == "/api/auth/login":
             if form.get("password") == [PW]:
                 S["token"] = f"tok{random.getrandbits(64):x}"

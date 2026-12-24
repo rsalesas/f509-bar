@@ -22,6 +22,10 @@ struct PanelView: View {
                 Notice(icon: "person.2", title: "Signed out by the router",
                        detail: "This usually means its web page is in use. Resuming at \(retry.formatted(date: .omitted, time: .shortened)).")
                 Button("Reconnect Now") { monitor.reconnect() }
+            case .signInDelayed(let retry):
+                Notice(icon: "hourglass", title: "Waiting to sign in again",
+                       detail: "The router may still be starting up. Trying again at \(retry.formatted(date: .omitted, time: .shortened)).")
+                Button("Try Now") { monitor.reconnect() }
             case .locked(let until):
                 Notice(icon: "lock", title: "The router has locked sign-in",
                        detail: "Too many wrong passwords. It unlocks at \(until.formatted(date: .omitted, time: .shortened)).")
@@ -65,7 +69,11 @@ struct SignInView: View {
             SecureField("Admin password", text: $password).textFieldStyle(.roundedBorder).onSubmit(submit)
             if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                Text("Saved in your Keychain").font(.caption).foregroundStyle(.secondary)
+                if monitor.hasSavedPassword {
+                    Button("Use Saved Password") { monitor.useSavedPassword() }.disabled(monitor.isSigningIn)
+                } else {
+                    Text("Saved in your Keychain").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button(monitor.isSigningIn ? "Signing In…" : "Sign In", action: submit)
                     .keyboardShortcut(.defaultAction).disabled(password.isEmpty || monitor.isSigningIn)
