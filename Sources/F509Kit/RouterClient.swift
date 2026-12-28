@@ -32,7 +32,8 @@ private final class PinningDelegate: NSObject, URLSessionDelegate, @unchecked Se
     }
 }
 
-/// Talks to one router. Besides sign-in, session keep-alive and sign-out it only sends GETs.
+/// Talks to one router. Besides sign-in, session keep-alive and sign-out it only reads,
+/// except for `setNetworkMode`.
 public actor RouterClient {
     public nonisolated let host: String
     private let delegate: PinningDelegate
@@ -54,13 +55,14 @@ public actor RouterClient {
 
     public var isSignedIn: Bool { token != nil }
 
-    private func send(_ path: String, form: [String: String]? = nil) async throws -> (Int, JSON) {
+    private func send(_ path: String, form: [String: String]? = nil, timeout: TimeInterval? = nil) async throws -> (Int, JSON) {
         var r = URLRequest(url: URL(string: "https://\(host)\(path)")!)
+        if let timeout { r.timeoutInterval = timeout }
         if let token { r.setValue(token, forHTTPHeaderField: "Authorization") }
         if let form {
             r.httpMethod = "POST"
             r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-            // Only hex digits and plain words are ever sent, so no escaping is needed.
+            // Only hex digits, numbers and plain words are ever sent, so no escaping is needed.
             r.httpBody = Data(form.map { "\($0)=\($1)" }.joined(separator: "&").utf8)
         }
         do {
@@ -114,8 +116,13 @@ public actor RouterClient {
         try await value("/api/esim/profiles")["profiles"].array.enumerated().map { ESIM($1, index: $0) }
     }
 
-    private func value(_ path: String, form: [String: String]? = nil) async throws -> JSON {
-        let (status, j) = try await send(path, form: form)
+    /// The one setting this app changes. The router can take a while to answer; its own page allows a minute.
+    public func setNetworkMode(_ mode: NetworkMode) async throws {
+        _ = try await value("/api/mobile/internet", form: ["network_type": "\(mode.id)"], timeout: 60)
+    }
+
+    private func value(_ path: String, form: [String: String]? = nil, timeout: TimeInterval? = nil) async throws -> JSON {
+        let (status, j) = try await send(path, form: form, timeout: timeout)
         if status == 401 || j["code"].int == 401 { token = nil; throw RouterError.unauthorized }
         guard j["code"].int == 0 else { throw RouterError.badResponse(path) }
         return j["data"]

@@ -11,6 +11,8 @@ public final class Monitor {
         case online
         case unreachable
         case sessionTaken(retry: Date)
+        /// Signed out so the router's own page can be used.
+        case steppedAside(retry: Date)
         case locked(until: Date)
         /// The saved password couldn't be used just now, as when the router is still starting up.
         case signInDelayed(retry: Date)
@@ -23,6 +25,9 @@ public final class Monitor {
     public private(set) var updated: Date?
     public private(set) var host: String?
     public private(set) var isSigningIn = false
+    /// The network mode being switched to, until the router reports it.
+    public private(set) var changingMode: NetworkMode?
+    public private(set) var modeProblem: String?
     /// Faster updates while someone is looking.
     public var isPanelOpen = false { didSet { if isPanelOpen != oldValue, isPanelOpen { wake() } } }
     /// A profile can stay enabled while the physical SIM is the one in use.
@@ -33,6 +38,7 @@ public final class Monitor {
     private let candidates: @Sendable () -> [String]
     private let sessionPause: TimeInterval
     private let retryDelay: TimeInterval
+    private let modePoll: TimeInterval
     private var refusals = 0
     private var client: RouterClient?
     private var loop: Task<Void, Never>?
@@ -50,12 +56,13 @@ public final class Monitor {
 
     public init(credentials: CredentialStore = KeychainStore(), defaults: UserDefaults = .standard,
                 candidates: @escaping @Sendable () -> [String] = Discovery.candidates, sessionPause: TimeInterval = 300,
-                retryDelay: TimeInterval = 60) {
+                retryDelay: TimeInterval = 60, modePoll: TimeInterval = 2) {
         self.credentials = credentials
         self.defaults = defaults
         self.candidates = candidates
         self.sessionPause = sessionPause
         self.retryDelay = retryDelay
+        self.modePoll = modePoll
     }
 
     public func start() {
@@ -105,11 +112,43 @@ public final class Monitor {
 
     public func reconnect() {
         switch phase {
-        case .sessionTaken, .signInDelayed: phase = .searching
+        case .sessionTaken, .steppedAside, .signInDelayed: phase = .searching
         default: break
         }
         wake()
     }
+    /// Gives up the router's only session, so that signing in to its page isn't refused or cut short.
+    public func stepAside() async {
+        switch phase {
+        case .online, .searching, .signInDelayed, .sessionTaken, .steppedAside: break
+        default: return
+        }
+        guard hasSavedPassword else { return }
+        phase = .steppedAside(retry: .now + sessionPause * 3)
+        await client?.signOut()
+    }
+    private var isAside: Bool { if case .steppedAside = phase { true } else { false } }
+
+    /// Sent once, never retried. Then waits for the router to report the new mode.
+    public func setMode(_ mode: NetworkMode) async {
+        guard phase == .online, changingMode == nil, let c = client, snapshot?.mode != mode else { return }
+        changingMode = mode; modeProblem = nil
+        defer { changingMode = nil }
+        do { try await c.setNetworkMode(mode) }
+        catch RouterError.badResponse { modeProblem = "The router didn't accept \(mode.label)."; return }
+        catch RouterError.unreachable { modeProblem = "The router didn't answer. The mode may or may not have changed." ; return }
+        catch { modeProblem = "The mode wasn't changed. Try again."; handle(error); return }
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .seconds(modePoll))
+            guard phase == .online, client === c else { return }
+            do { try await read(c) }
+            catch RouterError.unauthorized { handle(RouterError.unauthorized); return }
+            catch { continue } // It may be busy while the radio restarts.
+            if snapshot?.mode == mode { return }
+        }
+        modeProblem = "The router accepted \(mode.label) but reports \(snapshot?.mode?.label ?? "mode \(snapshot?.reportedMode.map(String.init) ?? "unknown")")."
+    }
+
     /// Whether the sign-in form can offer the password that worked before.
     public var hasSavedPassword: Bool { fingerprint != nil && (try? credentials.password()) != nil }
     public func useSavedPassword() { refusals = 0; phase = .searching; wake() }
@@ -117,7 +156,7 @@ public final class Monitor {
         await client?.signOut()
         credentials.clear()
         fingerprint = nil
-        client = nil; snapshot = nil; esims = []; updated = nil
+        client = nil; snapshot = nil; esims = []; updated = nil; modeProblem = nil
         phase = .needsPassword(nil)
     }
     public func stop() async { loop?.cancel(); path.cancel(); await client?.signOut() }
@@ -125,17 +164,19 @@ public final class Monitor {
     // MARK: Polling
 
     public func tick() async {
-        if isSigningIn { return }
+        if isSigningIn || changingMode != nil { return }
         switch phase {
         case .sessionTaken(let t) where t > .now: return
         case .locked(let t) where t > .now: return
         case .signInDelayed(let t) where t > .now: return
+        case .steppedAside(let t): if t > .now { return }; phase = .searching
         case .needsPassword: return
         // .identityChanged is looked at again: identifying sends no password, and the right router may be back.
         default: break
         }
         do {
             let c = try await connect()
+            if isAside { return }
             if await !c.isSignedIn {
                 let saved: String?
                 do { saved = try credentials.password() }
@@ -143,7 +184,9 @@ public final class Monitor {
                 guard let pw = saved, fingerprint != nil else {
                     phase = .needsPassword(nil); return
                 }
+                if isAside { return }
                 try await c.signIn(password: pw)
+                if isAside { await c.signOut(); return }
                 lastKeepAlive = .now
             }
             try await read(c)
@@ -175,6 +218,7 @@ public final class Monitor {
     private func read(_ c: RouterClient) async throws {
         if Date.now.timeIntervalSince(lastKeepAlive) > 25 { try await c.keepAlive(); lastKeepAlive = .now }
         let s = try await c.snapshot()
+        if isAside { return }
         let changed = s.operatorName != snapshot?.operatorName || s.simSlot != snapshot?.simSlot || s.link != snapshot?.link
         snapshot = s; updated = .now; lastSuccess = .now; failures = 0; refusals = 0; phase = .online
         let age = Date.now.timeIntervalSince(lastESIM)
@@ -185,7 +229,7 @@ public final class Monitor {
     }
 
     private func handle(_ error: Error) {
-        guard let e = error as? RouterError else { return }
+        guard !isAside, let e = error as? RouterError else { return }
         switch e {
         case .unauthorized:
             // After a gap (sleep, router restart) the session simply expired. Otherwise someone

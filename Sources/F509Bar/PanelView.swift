@@ -22,6 +22,10 @@ struct PanelView: View {
                 Notice(icon: "person.2", title: "Signed out by the router",
                        detail: "This usually means its web page is in use. Resuming at \(retry.formatted(date: .omitted, time: .shortened)).")
                 Button("Reconnect Now") { monitor.reconnect() }
+            case .steppedAside(let retry):
+                Notice(icon: "pause.circle", title: "Paused for the router's page",
+                       detail: "F509 Bar signed out so you can sign in there. Resuming at \(retry.formatted(date: .omitted, time: .shortened)), which signs the page out.")
+                Button("Resume Now") { monitor.reconnect() }
             case .signInDelayed(let retry):
                 Notice(icon: "hourglass", title: "Waiting to sign in again",
                        detail: "The router may still be starting up. Trying again at \(retry.formatted(date: .omitted, time: .shortened)).")
@@ -34,7 +38,7 @@ struct PanelView: View {
                        detail: "Its certificate has changed. That can follow a firmware update or factory reset. Your password was not sent.")
                 Button("Sign In Again…") { Task { await monitor.forget() } }
             default:
-                if let s = monitor.snapshot { StatusView(snapshot: s, esims: monitor.esims, active: monitor.activeESIM) }
+                if let s = monitor.snapshot { StatusView(snapshot: s, esims: monitor.esims, active: monitor.activeESIM); ModeRow(monitor: monitor, snapshot: s) }
             }
             Divider()
             UpdateRow(checker: Updates.shared.checker)
@@ -158,6 +162,35 @@ struct StatusView: View {
     }
 }
 
+struct ModeRow: View {
+    let monitor: Monitor
+    let snapshot: Snapshot
+    var body: some View {
+        if !snapshot.modes.isEmpty {
+            Divider()
+            HStack {
+                Text("Network mode").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let next = monitor.changingMode {
+                    ProgressView().controlSize(.mini)
+                    Text("Changing to \(next.label)…").font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                } else {
+                    Menu(snapshot.mode?.label ?? "Unknown") {
+                        ForEach(snapshot.modes) { m in
+                            Toggle(m.label, isOn: Binding(get: { snapshot.mode == m }, set: { _ in Task { await monitor.setMode(m) } }))
+                        }
+                    }
+                    .fixedSize().disabled(monitor.phase != .online)
+                    .help("Which mobile networks the router may use. Changing it can interrupt the connection briefly.")
+                }
+            }
+            if let p = monitor.modeProblem {
+                Text(p).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct SectionTitle: View {
     let title: String, trailing: String?
     init(_ title: String, trailing: String? = nil) { self.title = title; self.trailing = trailing }
@@ -198,7 +231,11 @@ struct Footer: View {
             }
             Spacer()
             Menu {
-                if let h = monitor.host { Button("Open Router Page") { NSWorkspace.shared.open(URL(string: "https://\(h)")!) } }
+                if let h = monitor.host { 
+                    Button("Open Router Page") {
+                        Task { await monitor.stepAside(); NSWorkspace.shared.open(URL(string: "https://\(h)")!) }
+                    }
+                }
                 Toggle("Open at Login", isOn: $atLogin)
                 Button("Forget Password") { Task { await monitor.forget() } }
                 Divider()

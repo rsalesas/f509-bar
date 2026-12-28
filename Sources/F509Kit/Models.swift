@@ -92,6 +92,29 @@ public struct ESIM: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A choice of mobile networks, from the router's own list.
+public struct NetworkMode: Sendable, Equatable, Identifiable {
+    /// The number the router expects when setting the mode. It reports the mode in use with other numbers.
+    public let id: Int
+    public let label: String
+
+    init?(_ j: JSON) {
+        guard let id = j["value"].int, let entry = j["entry"].text else { return nil }
+        self.id = id
+        label = switch id {
+        case 28: "Automatic (5G, 4G, 3G)"
+        case 1002: "5G SA Only"
+        case 12: "4G and 3G"
+        case 0: "3G Only"
+        default: entry
+        }
+    }
+    /// From the router's page, except 11, seen on a real F509, and 28, which follows Android's numbering.
+    static func id(reported: Int) -> Int? {
+        [31: 28, 28: 28, 23: 1002, 24: 1001, 12: 12, 11: 11, 2: 0][reported]
+    }
+}
+
 public struct Snapshot: Sendable, Equatable {
     public var link: LinkState
     public var operatorName: String?
@@ -103,6 +126,10 @@ public struct Snapshot: Sendable, Equatable {
     public var connectedSeconds: Int?
     public var supportsESIM: Bool
     public var bands: [Band]
+    public var modes: [NetworkMode]
+    /// The router's number for the mode in use, which may be one we don't know.
+    public var reportedMode: Int?
+    public var mode: NetworkMode? { reportedMode.flatMap(NetworkMode.id(reported:)).flatMap { id in modes.first { $0.id == id } } }
     public var battery: Battery?
     public var traffic: Traffic?
     public var quality: Quality? { link == .connected ? bands.first?.quality : nil }
@@ -117,6 +144,8 @@ public struct Snapshot: Sendable, Equatable {
         connectedSeconds = net["connected_time"].int
         supportsESIM = sim["is_support_ESIM"].bool ?? false
         bands = (b?["band_Infos"].array ?? []).map(Band.init)
+        modes = net["networkType_map_list"].array.compactMap(NetworkMode.init)
+        reportedMode = net["network_mode_value"].int
         self.battery = battery.map(Battery.init)
         self.traffic = traffic.map(Traffic.init)
         // Codes as interpreted by the router's own dashboard.

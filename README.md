@@ -24,11 +24,16 @@ macOS may ask whether F509 Bar can find devices on your local network. It needs 
 - **Connection:** operator, network type, roaming, and how long it has been connected.
 - **Signal:** each band in use with its strength (RSRP) and clarity (SINR), and an overall rating from Poor to Excellent.
 - **Data:** current speed and the router's running total. If you turn on monthly statistics in the router's settings, it also shows this month and your allowance.
+- **Network mode:** which mobile networks the router may use, and a menu to change it.
 - **eSIM:** every profile on the router, with the active one ticked.
 
 The router counts data for the whole device. It doesn't report it per eSIM or per session, so neither does F509 Bar.
 
-F509 Bar only reads. It can't change router settings, switch eSIMs or send messages.
+## Choosing 4G or 5G
+
+Pick a **Network mode** in the panel, such as **4G Only** where 5G keeps dropping in and out. The choices are the router's own. The change can interrupt the connection briefly, and the router keeps the mode until you change it. **Automatic** goes back to using everything.
+
+This is the only setting F509 Bar changes, and only when you choose it. It can't switch eSIMs or send messages.
 
 ## Privacy and security
 
@@ -41,7 +46,7 @@ F509 Bar only reads. It can't change router settings, switch eSIMs or send messa
 
 ## Good to know
 
-- **One session at a time.** The router appears to allow a single sign-in. If you open its web page, F509 Bar steps aside for five minutes, or until you click **Reconnect Now**. Quitting F509 Bar signs out.
+- **One session at a time.** The router appears to allow a single sign-in. If you open its web page, F509 Bar has to sign out. **Open Router Page** in the gear menu does that for you and pauses for 15 minutes, or until you click **Resume Now**. If you open the page another way, F509 Bar steps aside for five minutes once it notices. Quitting F509 Bar signs out.
 - **Tested on** one F509, firmware 1.01.01WW. Other firmware, or other routers built on the same software, may differ. Reports are welcome.
 - The tick beside an eSIM assumes the second SIM slot is the eSIM. This hasn't been tested with a physical SIM in use.
 
@@ -62,6 +67,8 @@ The F509's web page is a Vue app talking to a JSON API at `https://192.168.125.1
 | `/api/traffic/setting` | Speeds as text, total and monthly bytes, limits |
 | `/api/esim/profiles` | Profiles with name, carrier, ICCID and `state` |
 | `/api/system/about`, `/api/system/performance` | Model, firmware, identifiers; memory and temperatures |
+
+**Network mode:** `POST /api/mobile/internet` with the form field `network_type`, using a `value` from `internet.networkType_map_list` in the `GET` answer. `internet.network_mode_value` has the mode in use, in different numbers: 31 is automatic, 23 5G SA, 24 5G NSA, 12 4G/3G, 11 4G only and 2 3G.
 
 `tools/probe.py` saves a copy of these answers with identifiers removed, which helps when reporting a problem. Read the file before you share it.
 

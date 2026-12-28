@@ -3,8 +3,9 @@
 import json, random, ssl, sys, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+MODES = [("5G SA+NSA/4G/3G", "28", 31), ("5G SA", "1002", 23), ("5G NSA", "1001", 24), ("4G/3G", "12", 12), ("4G Only", "11", 11), ("3G", "0", 2)]
 PW = "".join(f"{ord(c):04X}" for c in "test-password")
-S = {"token": None, "booting": None, "fails": 0, "t0": time.time()}
+S = {"token": None, "booting": None, "fails": 0, "mode": 31, "next": None, "refuse": False, "t0": time.time()}
 
 
 def data(path):
@@ -12,7 +13,8 @@ def data(path):
     return {
         "/api/mobile/internet": {
             "internet": {"network_type": "5G NSA", "connected_time": str(5400 + up), "mobile_data_enable": True,
-                         "data_roaming_enable": False, "ipAddress": "10.20.30.40", "ipAddress_IPV6": ""},
+                         "data_roaming_enable": False, "network_mode_value": S["mode"],
+                         "networkType_map_list": [{"entry": e, "value": v} for e, v, _ in MODES], "ipAddress": "10.20.30.40", "ipAddress_IPV6": ""},
             "sim": {"operator_name": "Mock Mobile", "plmn": "00101", "signal_strength": 3, "sim_status": "Ready",
                     "sim_status_value": 8, "current_slot": 1, "network_roaming_status": True, "is_data_limited": False, "is_support_ESIM": True,
                     "local_phone_number": "NULL"}},
@@ -62,6 +64,8 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return self.send(401, 401, msg="You are not logged in yet.")
         d = data(self.path)
+        if self.path == "/api/mobile/internet" and S["next"] is not None:  # a new mode shows from the second read
+            S["mode"], S["next"] = S["next"], None
         return self.send(200, 0, d) if d is not None else self.send(404, 404, msg="not found")
 
     def do_POST(self):
@@ -74,6 +78,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, 0)
         if self.path == "/mock/ready":
             S["booting"] = None
+            return self.send(200, 0)
+        if self.path == "/mock/refuse":  # turn down the next network mode change
+            S["refuse"] = True
+            return self.send(200, 0)
+        if self.path.startswith("/mock/mode"):  # the mode number reported from now on
+            S["mode"], S["next"] = int(self.path[len("/mock/mode"):]), None
             return self.send(200, 0)
         if self.path == "/api/auth/login" and S["booting"] is not None:
             return self.send(400, 400, {"remainTimes": S["booting"], "timeLeft": 0}, "error")
@@ -90,6 +100,14 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, 0)
         if self.path == "/api/auth/refresh":
             return self.send(200, 0, {"token": S["token"]})
+        if self.path == "/api/mobile/internet" and list(form) == ["network_type"]:
+            found = [r for _, v, r in MODES if form["network_type"] == [v]]
+            if S["refuse"]:
+                S["refuse"] = False
+                return self.send(200, 500, msg="error")
+            if found:
+                S["next"] = found[0]
+                return self.send(200, 0, "success")
         print("UNEXPECTED WRITE", self.path, flush=True)
         self.send(403, 403)
 

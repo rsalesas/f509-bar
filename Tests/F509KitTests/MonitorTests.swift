@@ -16,7 +16,7 @@ final class MemoryStore: CredentialStore, @unchecked Sendable {
     func make(_ hosts: [String], store: MemoryStore = MemoryStore(), suite: String = UUID().uuidString, retryDelay: TimeInterval = 0) -> Monitor {
         let name = "F509Test-\(suite)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
-        return Monitor(credentials: store, defaults: UserDefaults(suiteName: name)!, candidates: { hosts }, retryDelay: retryDelay)
+        return Monitor(credentials: store, defaults: UserDefaults(suiteName: name)!, candidates: { hosts }, retryDelay: retryDelay, modePoll: 0.01)
     }
     override func setUp() async throws {
         try XCTSkipIf(ProcessInfo.processInfo.environment["F509_MOCK"] == nil, "run tools/test.sh")
@@ -86,6 +86,42 @@ final class MemoryStore: CredentialStore, @unchecked Sendable {
         await m.tick(); m.reconnect(); await m.tick()
         guard case .signInDelayed = m.phase else { return XCTFail("\(m.phase)") }
         store.unreadable = false; await m.tick()
+        XCTAssertEqual(m.phase, .online)
+    }
+    func testChangesNetworkMode() async throws {
+        let m = make([Self.a]); await m.signIn("test-password")
+        XCTAssertEqual(m.snapshot?.mode?.id, 28); XCTAssertEqual(m.snapshot?.modes.count, 6)
+        for mode in (m.snapshot?.modes ?? []).reversed() {
+            await m.setMode(mode)
+            XCTAssertEqual(m.snapshot?.mode, mode); XCTAssertNil(m.modeProblem); XCTAssertNil(m.changingMode)
+        }
+    }
+    func testRefusedOrUnknownNetworkModeIsReported() async throws {
+        let m = make([Self.a]); await m.signIn("test-password")
+        let lte = try XCTUnwrap(m.snapshot?.modes.first { $0.id == 11 })
+        try await RouterClientKick.kick(Self.a, "refuse")
+        await m.setMode(lte)
+        XCTAssertNotNil(m.modeProblem); XCTAssertEqual(m.phase, .online); XCTAssertEqual(m.snapshot?.mode?.id, 28)
+        try await RouterClientKick.kick(Self.a, "mode99"); await m.tick()
+        XCTAssertNil(m.snapshot?.mode); XCTAssertEqual(m.snapshot?.reportedMode, 99)
+        try await RouterClientKick.kick(Self.a, "mode31")
+    }
+    func testNetworkModeIsNotRetriedAfterLosingTheSession() async throws {
+        let m = make([Self.a]); await m.signIn("test-password")
+        let lte = try XCTUnwrap(m.snapshot?.modes.first { $0.id == 11 })
+        try await RouterClientKick.kick(Self.a)
+        await m.setMode(lte)
+        XCTAssertNotNil(m.modeProblem)
+        guard case .sessionTaken = m.phase else { return XCTFail("\(m.phase)") }
+        m.reconnect(); await m.tick()
+        XCTAssertEqual(m.phase, .online); XCTAssertEqual(m.snapshot?.mode?.id, 28)
+    }
+    func testStepsAsideForTheRouterPage() async throws {
+        let m = make([Self.a]); await m.signIn("test-password")
+        async let reading: Void = m.tick()
+        await m.stepAside(); await reading; await m.tick()
+        guard case .steppedAside = m.phase else { return XCTFail("\(m.phase)") }
+        m.reconnect(); await m.tick()
         XCTAssertEqual(m.phase, .online)
     }
     func testPasswordIsNotSentToADifferentRouter() async {

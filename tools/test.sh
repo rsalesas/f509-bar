@@ -10,5 +10,5 @@ for p in 18443 18444; do
 done
 sleep 1
 status=0; F509_MOCK=1 swift test "$@" || status=$?
-if grep -h UNEXPECTED "$tmp"/*.log; then echo "The app tried to change a setting"; status=1; fi
+if grep -h UNEXPECTED "$tmp"/*.log; then echo "The app sent something it should not"; status=1; fi
 exit $status
